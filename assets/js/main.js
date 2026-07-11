@@ -16,7 +16,19 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* no-op */ } },
 };
 
-const KEYS = { daily: 'lolkakuk.daily.v1', streak: 'lolkakuk.streak.v1', best: 'lolkakuk.best.v1' };
+const KEYS = {
+  daily: 'lolkakuk.daily.v1',
+  streak: 'lolkakuk.streak.v1',
+  best: 'lolkakuk.best.v1',
+  stats: 'lolkakuk.stats.v1',
+};
+
+function bumpStats(patch) {
+  const s = store.get(KEYS.stats, { roundsTotal: 0, roundsCorrect: 0, bestFreeStreak: 0, dailiesDone: 0, perfectDailies: 0 });
+  patch(s);
+  store.set(KEYS.stats, s);
+  return s;
+}
 const EPOCH = '2026-07-11'; // 1. napi kihívás dátuma
 
 const DIFF_HU = { easy: 'Könnyű', medium: 'Közepes', hard: 'Nehéz' };
@@ -129,6 +141,20 @@ function renderHome() {
     const d = el.dataset.best;
     el.textContent = best[d] ? `Rekord: ${best[d]} pont` : '';
   });
+
+  const stats = store.get(KEYS.stats, null);
+  const wrap = $('#home-stats');
+  if (stats && stats.roundsTotal > 0) {
+    const pct = Math.round((stats.roundsCorrect / stats.roundsTotal) * 100);
+    wrap.hidden = false;
+    wrap.innerHTML = `
+      <div class="stat glass-inner"><b>${pct}%</b><small>találati arány</small></div>
+      <div class="stat glass-inner"><b>${stats.roundsCorrect}</b><small>megoldott kör</small></div>
+      <div class="stat glass-inner"><b>🔥 ${streak.max || streak.count || 0}</b><small>leghosszabb napi sorozat</small></div>
+      ${stats.perfectDailies ? `<div class="stat glass-inner"><b>🏆 ${stats.perfectDailies}</b><small>hibátlan napi</small></div>` : ''}`;
+  } else {
+    wrap.hidden = true;
+  }
 }
 
 // ---------- Napi kihívás ----------
@@ -137,8 +163,9 @@ function getDailyState() {
   const today = todayStr();
   let st = store.get(KEYS.daily);
   if (!st || st.date !== today) {
-    st = { date: today, results: [], hintUsed: false, done: false, streakApplied: false };
+    st = { date: today, results: [], cats: [], hintUsed: false, done: false, streakApplied: false };
   }
+  if (!Array.isArray(st.cats)) st.cats = [];
   return st;
 }
 
@@ -160,9 +187,14 @@ function startDaily() {
 function dailyRoundFinished(correct) {
   const st = S.daily.st;
   st.results.push(correct);
+  st.cats.push({ c: S.puzzle.category, ok: correct });
   if (st.results.length >= S.daily.puzzles.length) {
     st.done = true;
     applyStreak(st);
+    bumpStats(s => {
+      s.dailiesDone++;
+      if (st.results.every(Boolean)) s.perfectDailies++;
+    });
   }
   store.set(KEYS.daily, st);
   $('#btn-next').textContent = st.done ? 'Eredmény megtekintése' : 'Következő kör →';
@@ -171,9 +203,10 @@ function dailyRoundFinished(correct) {
 function applyStreak(st) {
   if (st.streakApplied) return;
   st.streakApplied = true;
-  const streak = store.get(KEYS.streak, { count: 0, last: null });
+  const streak = store.get(KEYS.streak, { count: 0, last: null, max: 0 });
   streak.count = streak.last === yesterdayStr(st.date) ? streak.count + 1 : 1;
   streak.last = st.date;
+  streak.max = Math.max(streak.max || 0, streak.count);
   store.set(KEYS.streak, streak);
 }
 
@@ -186,11 +219,15 @@ function showDailySummary() {
   const grid = st.results.map(r => (r ? '🟩' : '🟥')).join('');
   const titles = ['Ma nem ment… 🫠', 'Holnap jobb lesz! 💪', 'Nem rossz! 🙂', 'Szép munka! 👏', 'Majdnem hibátlan! 🌟', 'Tökéletes! 🏆'];
 
+  const recap = (st.cats || []).map((r, i) =>
+    `<li><span class="recap-no">${i + 1}. kör</span><span class="recap-cat">${r.c}</span><span class="recap-ok">${r.ok ? '✅' : '❌'}</span></li>`).join('');
+
   $('#summary-box').innerHTML = `
     <p class="sum-kicker">Napi kihívás #${no}</p>
     <h2>${titles[Math.min(good, titles.length - 1)]}</h2>
     <div class="sum-grid" aria-label="Eredmény">${grid}</div>
     <p class="sum-score"><b>${good}/${total}</b> találat${st.hintUsed ? ' · 💡 tippel' : ''}</p>
+    ${recap ? `<ul class="recap glass-inner">${recap}</ul>` : ''}
     <div class="sum-stats">
       <div class="stat glass-inner"><b>🔥 ${streak.count}</b><small>napos sorozat</small></div>
       <div class="stat glass-inner"><b id="countdown">--:--:--</b><small>a következő kihívásig</small></div>
@@ -263,6 +300,7 @@ function freeRoundFinished(correct) {
   if (correct) {
     f.streak++;
     f.score += 100 + (f.streak - 1) * 25;
+    bumpStats(s => { s.bestFreeStreak = Math.max(s.bestFreeStreak, f.streak); });
   } else {
     f.streak = 0;
     f.lives--;
@@ -303,9 +341,13 @@ function playRound(puzzle) {
   S.hintShownThisRound = false;
 
   $('#prompt-title').textContent = 'Melyik a kakukktojás?';
-  $('#prompt-sub').textContent = puzzle.n === 4
+  const base = puzzle.n === 4
     ? 'Hárman osztoznak valamiben — egy nem illik közéjük.'
     : 'Négyen osztoznak valamiben — egy nem illik közéjük.';
+  const roundInfo = S.mode === 'daily'
+    ? ` (${S.daily.st.results.length + 1}/${S.daily.puzzles.length}. kör)`
+    : '';
+  $('#prompt-sub').textContent = base + roundInfo;
 
   $('#hint-banner').hidden = true;
   $('#reveal').hidden = true;
@@ -330,7 +372,7 @@ function renderGameInfo() {
     const f = S.free;
     const hearts = '❤️'.repeat(Math.max(0, f.lives)) + '🖤'.repeat(Math.max(0, 3 - f.lives));
     el.innerHTML = `
-      <span class="game-mode">🎯 ${DIFF_HU[f.difficulty]}</span>
+      <span class="game-mode diff-${f.difficulty}">🎯 ${DIFF_HU[f.difficulty]}</span>
       <span class="hud"><span class="hearts">${hearts}</span><span class="score">${f.score} pont</span>${f.streak > 1 ? `<span class="mini-streak">🔥×${f.streak}</span>` : ''}</span>`;
   }
 }
@@ -386,6 +428,8 @@ function renderCards(puzzle) {
 
   grid.querySelectorAll('img').forEach(img => {
     img.addEventListener('error', () => img.closest('.champ-card')?.classList.add('noimg'));
+    img.addEventListener('load', () => img.classList.add('loaded'));
+    if (img.complete && img.naturalWidth > 0) img.classList.add('loaded');
   });
   grid.querySelectorAll('.champ-card').forEach(card => {
     card.addEventListener('click', () => onPick(card.dataset.id));
@@ -420,9 +464,14 @@ function onPick(id) {
   $('#reveal-title').textContent = correct ? 'Talált!' : `Nem talált — ${nameOf(p.oddId)} volt az!`;
   $('#reveal-cat').textContent = p.category;
   $('#reveal-text').textContent = p.explanation;
-  $('#reveal').hidden = false;
+  const reveal = $('#reveal');
+  reveal.hidden = false;
+  reveal.classList.toggle('ok', correct);
+  reveal.classList.toggle('bad', !correct);
   $('#btn-next').textContent = 'Következő kör →';
+  $('#btn-hint').disabled = true;
 
+  bumpStats(s => { s.roundsTotal++; if (correct) s.roundsCorrect++; });
   if (S.mode === 'daily') dailyRoundFinished(correct);
   else freeRoundFinished(correct);
 

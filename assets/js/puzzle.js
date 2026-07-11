@@ -4,6 +4,8 @@
    kategória szerint sem lehet MÁSIK bajnok az egyedüli kilógó — így a
    feladványnak pontosan egy helyes megoldása van. */
 
+import { MECHANICS, MECH_RULES, HARD_CC } from './mechanics-data.js';
+
 // ---------- Seedelt véletlenszám-generátor (xmur3 + mulberry32) ----------
 
 function xmur3(str) {
@@ -68,6 +70,28 @@ function dmgClass(ch) {
 
 const diffBucket = ch =>
   ch.riotDifficulty <= 3 ? 'low' : ch.riotDifficulty >= 8 ? 'high' : 'mid';
+
+// --- Mechanika-segédek (CC, dash, rejtőzés…) ---
+// null = a bajnok nincs a gondozott táblázatban → mechanika-feladványban nem szerepel.
+const mechFlags = id => (id in MECHANICS ? MECHANICS[id].split(' ').filter(Boolean) : null);
+
+function hasMech(id, key) {
+  const flags = mechFlags(id);
+  if (!flags) return null;
+  if (key === 'hardcc') return flags.some(f => HARD_CC.includes(f));
+  return flags.includes(key);
+}
+
+const DIFF_ORDER = { easy: 0, medium: 1, hard: 2 };
+
+/** Az adott szinten "látható" mechanika-kategóriák (a könnyebb szintekét is beleértve). */
+function visibleMechKeys(difficulty) {
+  const lvl = DIFF_ORDER[difficulty] ?? 2;
+  return Object.keys(MECH_RULES).filter(key => {
+    const tiers = Object.keys(MECH_RULES[key].tiers);
+    return Math.min(...tiers.map(t => DIFF_ORDER[t])) <= lvl;
+  });
+}
 
 export function partypeLabel(p) {
   return p && p.trim() ? p : 'nincs erőforrás';
@@ -296,6 +320,34 @@ const RULES = [
   },
 ];
 
+// Mechanika-kategóriák (CC-k, dash, rejtőzés, támogatás…) — két iránnyal:
+// "a többiek mind tudják, ő nem" vagy "egyedül ő tudja".
+for (const [key, def] of Object.entries(MECH_RULES)) {
+  RULES.push({
+    id: `mech:${key}`,
+    category: def.cat,
+    hint: def.hint,
+    tiers: def.tiers,
+    needsVariety: true,
+    build(rng, pool, n) {
+      const known = pool.filter(c => mechFlags(c.id));
+      const yes = known.filter(c => hasMech(c.id, key));
+      const no = known.filter(c => !hasMech(c.id, key));
+      let oddHas = rng() < 0.4; // 40%: csak a kakukktojás rendelkezik vele
+      let r = oddHas ? assemble(rng, no, yes, n) : assemble(rng, yes, no, n);
+      if (!r) { // ha az egyik irányhoz kevés a bajnok, próbáljuk a másikat
+        oddHas = !oddHas;
+        r = oddHas ? assemble(rng, no, yes, n) : assemble(rng, yes, no, n);
+      }
+      return r && { ...r, meta: { oddHas } };
+    },
+    explain({ meta, odd }) {
+      return meta.oddHas ? def.onlyOdd(odd.name) : def.allHave(odd.name);
+    },
+    chip: ch => (hasMech(ch.id, key) ? def.chipYes : def.chipNo),
+  });
+}
+
 // ---------- Egyértelműség-ellenőrzés ----------
 
 /** Ha pontosan egy bajnok tér el a többiektől a keyFn szerint, az ő indexét adja, különben null. */
@@ -320,6 +372,13 @@ function detectorsFor(difficulty, ctx) {
   if (difficulty === 'hard' && !ctx.approximate) {
     ds.push(set => uniqueOddBy(set, c => c.moveSpeed));
     ds.push(set => uniqueOddBy(set, c => diffBucket(c)));
+  }
+  // Az adott szinten látható mechanikák szerint se lehessen másik bajnok a kilógó.
+  // Ha a szettben ismeretlen mechanikájú bajnok van, a detektor nem tud dönteni.
+  for (const key of visibleMechKeys(difficulty)) {
+    ds.push(set =>
+      set.every(c => mechFlags(c.id)) ? uniqueOddBy(set, c => hasMech(c.id, key)) : null,
+    );
   }
   return ds;
 }
@@ -367,30 +426,33 @@ export function generatePuzzle(rng, champions, difficulty, ctx, excludeIds = new
   if (basePool.length < n + 4) return null;
   const rules = weightedRules(difficulty, ctx);
 
-  for (let attempt = 0; attempt < 400; attempt++) {
-    const rule = weightedPick(rules, rng);
-    const cand = rule.build(rng, basePool, n, ctx);
-    if (!cand) continue;
-    // Nehezebb szinteken a csoport ne legyen "átlátszóan" egyforma szerepkörű,
-    // ha nem szerepkör-kategóriáról van szó.
-    if (difficulty !== 'easy' && rule.needsVariety && primaryTagVariety(cand.group) < 2) continue;
-    const set = shuffle([...cand.group, cand.odd], rng);
-    if (!isUnambiguous(set, cand.odd.id, difficulty, ctx)) continue;
+  const tryBuild = relaxVariety => {
+    for (let attempt = 0; attempt < 700; attempt++) {
+      const rule = weightedPick(rules, rng);
+      const cand = rule.build(rng, basePool, n, ctx);
+      if (!cand) continue;
+      // Nehezebb szinteken a csoport ne legyen "átlátszóan" egyforma szerepkörű,
+      // ha nem szerepkör-kategóriáról van szó.
+      if (!relaxVariety && difficulty !== 'easy' && rule.needsVariety && primaryTagVariety(cand.group) < 2) continue;
+      const set = shuffle([...cand.group, cand.odd], rng);
+      if (!isUnambiguous(set, cand.odd.id, difficulty, ctx)) continue;
 
-    const chips = {};
-    for (const ch of set) chips[ch.id] = rule.chip(ch, ctx);
-    return {
-      champions: set,
-      oddId: cand.odd.id,
-      category: rule.category,
-      hint: rule.hint,
-      explanation: rule.explain(cand, ctx),
-      chips,
-      difficulty,
-      n,
-    };
-  }
-  return null;
+      const chips = {};
+      for (const ch of set) chips[ch.id] = rule.chip(ch, ctx);
+      return {
+        champions: set,
+        oddId: cand.odd.id,
+        category: rule.category,
+        hint: rule.hint,
+        explanation: rule.explain(cand, ctx),
+        chips,
+        difficulty,
+        n,
+      };
+    }
+    return null;
+  };
+  return tryBuild(false) || tryBuild(true);
 }
 
 /** Több seed-variánst is kipróbál, hogy determinisztikusan mindig legyen eredmény. */

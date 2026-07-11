@@ -13,11 +13,19 @@
   sorozatbónusszal, nehézségenként mentett rekorddal.
 - **3 nehézségi szint**
   - **Könnyű:** jól ismert bajnokok, 4 kártya, egyértelmű kategóriák
-    (szerepkör, mana/energia, közelharci–távolsági)
+    (szerepkör, mana/energia, közelharci–távolsági, dash)
   - **Közepes:** teljes bajnoklista, rejtettebb kategóriák (másodlagos
-    szerepkör, sebzéstípus, bármilyen erőforrás)
+    szerepkör, sebzéstípus, bármilyen erőforrás) és **CC-mechanikák**
   - **Nehéz:** 5 kártya és trükkös kategóriák (alap mozgási sebesség,
-    Riot-féle nehézségi besorolás), változatos csoportokkal álcázva
+    Riot-féle nehézségi besorolás, támogató- és ult-mechanikák), változatos
+    csoportokkal álcázva
+- **⚔️ Játékmechanika-kategóriák** — a klasszikus adatok mellett a képességek
+  is számítanak: kábítás (stun), gyökereztetés (root), feldobás/elmozdítás,
+  kemény CC megléte, vetődés (dash), láthatatlanság/álca, társak gyógyítása,
+  pajzs, (fél)globális ult, megidézett egységek. A feladvány néha fordítva is
+  működik: egyedül a kakukktojás tudja az adott dolgot! A mechanika-táblázat
+  gondozott adat (`assets/js/mechanics-data.js`) — az ott nem szereplő (pl.
+  vadonatúj) bajnokok automatikusan kimaradnak ezekből a kategóriákból.
 - **🧠 Mindig egyértelmű megoldás** — a generátor minden feladványt
   leellenőriz: az adott szinten látható egyetlen kategória szerint sem lehet
   másik bajnok az egyedüli kilógó.
